@@ -24,18 +24,10 @@ jobs:
           docker run --privileged --rm \
             -v "$PWD":/build -w /build \
             archlinux:latest \
-            bash -c "pacman -Syu --noconfirm --needed archiso && ./build.sh"
+            bash -c "pacman -Sy --noconfirm --needed archiso && bash build.sh"
 
       - name: Show result
         run: ls -lh out/
-
-      - name: Upload ISO artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: archgui-iso
-          path: out/*.iso
-          if-no-files-found: error
-          compression-level: 0
 
       - name: Publish ISO release
         uses: softprops/action-gh-release@v2
