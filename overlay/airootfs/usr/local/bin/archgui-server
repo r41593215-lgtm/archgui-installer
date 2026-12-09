@@ -1,0 +1,1022 @@
+#!/usr/bin/env python3
+"""Backend графического установщика Arch Linux.
+
+Работает как root внутри live-окружения, слушает только 127.0.0.1:8099.
+Вся установка выполняется явными командами (sgdisk, mkfs, pacstrap,
+arch-chroot), без копирования live-системы на диск.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import mimetypes
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+PORT = 8099
+HOST = "127.0.0.1"
+STATIC_DIR = Path("/usr/local/share/archgui")
+MAX_LINES = 30000
+
+STATE_LOCK = threading.Lock()
+STATE: dict[str, Any] = {
+    "running": False,
+    "done": False,
+    "error": None,
+    "step": "idle",
+    "lines": [],
+}
+
+PART_LOCK = threading.Lock()
+PART_EDITOR: subprocess.Popen | None = None
+
+DESKTOPS = {
+    "plasma": {
+        "label": "KDE Plasma",
+        "packages": ["plasma-meta", "sddm", "konsole", "dolphin"],
+        "service": "sddm",
+    },
+    "gnome": {
+        "label": "GNOME",
+        "packages": ["gnome", "gdm"],
+        "service": "gdm",
+    },
+    "xfce": {
+        "label": "Xfce",
+        "packages": ["xfce4", "xfce4-goodies", "lightdm", "lightdm-gtk-greeter"],
+        "service": "lightdm",
+    },
+    "none": {"label": "Minimal", "packages": [], "service": None},
+}
+
+KERNELS = {"linux", "linux-lts", "linux-zen", "linux-hardened"}
+FILESYSTEMS = {"ext4", "btrfs", "xfs"}
+BOOTLOADERS = {"systemd-boot", "grub"}
+LOCALES = [
+    "en_US.UTF-8",
+    "ru_RU.UTF-8",
+    "uk_UA.UTF-8",
+    "de_DE.UTF-8",
+    "fr_FR.UTF-8",
+    "es_ES.UTF-8",
+    "tr_TR.UTF-8",
+]
+
+CACHE: dict[str, Any] = {}
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+def log(msg: str) -> None:
+    line = str(msg)
+    print(line, flush=True)
+    with STATE_LOCK:
+        STATE["lines"].append(line)
+        if len(STATE["lines"]) > MAX_LINES:
+            del STATE["lines"][: MAX_LINES // 2]
+
+
+def set_step(step: str) -> None:
+    with STATE_LOCK:
+        STATE["step"] = step
+
+
+def capture(args: list[str], timeout: int = 30) -> str:
+    try:
+        p = subprocess.run(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=timeout,
+        )
+        return p.stdout.strip()
+    except Exception:
+        return ""
+
+
+def cmd(
+    args: list[str],
+    *,
+    check: bool = True,
+    input_text: str | None = None,
+    env: dict[str, str] | None = None,
+) -> int:
+    log("$ " + " ".join(shlex.quote(str(a)) for a in args))
+    p = subprocess.Popen(
+        args,
+        stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env,
+    )
+    if input_text is not None and p.stdin is not None:
+        p.stdin.write(input_text)
+        p.stdin.close()
+    if p.stdout is not None:
+        for line in p.stdout:
+            log(line.rstrip("\n"))
+    rc = p.wait()
+    if check and rc != 0:
+        raise RuntimeError(f"Команда завершилась с кодом {rc}: {' '.join(args)}")
+    return rc
+
+
+def uefi() -> bool:
+    return os.path.isdir("/sys/firmware/efi")
+
+
+def cpu_vendor() -> str:
+    try:
+        text = Path("/proc/cpuinfo").read_text(errors="ignore")
+    except OSError:
+        return ""
+    if "GenuineIntel" in text:
+        return "intel"
+    if "AuthenticAMD" in text:
+        return "amd"
+    return ""
+
+
+def part_path(disk: str, number: int) -> str:
+    if disk[-1:].isdigit():
+        return f"{disk}p{number}"
+    return f"{disk}{number}"
+
+
+def live_medium_disks() -> set[str]:
+    """Имена дисков, на которых физически лежит сам установщик.
+
+    Нужно, чтобы не дать случайно стереть USB-флешку, с которой загрузились.
+    Работает для обычной dd-записи, ISO-файла на разделе и Ventoy.
+    """
+    names: set[str] = set()
+
+    def add_device(device: str) -> None:
+        dev = (device or "").strip()
+        if not dev.startswith("/dev/"):
+            return
+        if os.path.exists(dev):
+            dev = os.path.realpath(dev)
+        base = os.path.basename(dev)
+
+        if base.startswith("loop"):
+            try:
+                backing = Path(f"/sys/class/block/{base}/loop/backing_file").read_text().strip()
+            except OSError:
+                backing = ""
+            if backing:
+                add_device(capture(["findmnt", "-n", "-o", "SOURCE", "-T", backing]).strip())
+            return
+
+        pk = capture(["lsblk", "-n", "-o", "PKNAME", dev]).strip()
+        names.add(pk.splitlines()[0].strip() if pk else base)
+
+    try:
+        cmdline = Path("/proc/cmdline").read_text(errors="ignore")
+    except OSError:
+        cmdline = ""
+
+    label = re.search(r"archisolabel=(\S+)", cmdline)
+    if label:
+        add_device(capture(["blkid", "-L", label.group(1)]).strip())
+
+    for device in re.findall(r"archisodevice=(\S+)", cmdline):
+        add_device(device)
+
+    src = capture(["findmnt", "-n", "-o", "SOURCE", "/run/archiso/bootmnt"]).strip()
+    if src:
+        add_device(src)
+
+    return names
+
+
+def lsblk_disks() -> list[dict[str, Any]]:
+    out = capture(
+        [
+            "lsblk",
+            "-J",
+            "-b",
+            "-o",
+            "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,FSTYPE,MOUNTPOINTS,ROTA",
+        ],
+        timeout=15,
+    )
+    if not out:
+        return []
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        return []
+
+    live_names = live_medium_disks()
+    disks: list[dict[str, Any]] = []
+
+    for dev in data.get("blockdevices", []):
+        if dev.get("type") != "disk":
+            continue
+        name = dev.get("name") or ""
+        parts: list[dict[str, Any]] = []
+        for child in dev.get("children") or []:
+            if child.get("type") != "part":
+                continue
+            mounts = child.get("mountpoints")
+            if mounts is None:
+                mounts = [child["mountpoint"]] if child.get("mountpoint") else []
+            mounts = [m for m in mounts if m]
+            parts.append(
+                {
+                    "path": child.get("path"),
+                    "name": child.get("name"),
+                    "size": int(child.get("size") or 0),
+                    "fstype": child.get("fstype") or "",
+                    "mountpoints": mounts,
+                }
+            )
+        parts.sort(key=lambda p: p["name"] or "")
+        is_live = name in live_names
+        disks.append(
+            {
+                "path": dev.get("path"),
+                "name": name,
+                "size": int(dev.get("size") or 0),
+                "model": (dev.get("model") or "").strip(),
+                "serial": (dev.get("serial") or "").strip(),
+                "tran": (dev.get("tran") or "").strip(),
+                "rota": bool(dev.get("rota")),
+                "partitions": parts,
+                "live": is_live,
+            }
+        )
+    return disks
+
+
+def find_disk(path: str) -> dict[str, Any] | None:
+    for d in lsblk_disks():
+        if d["path"] == path:
+            return d
+    return None
+
+
+def timezones() -> list[str]:
+    if "timezones" not in CACHE:
+        out = capture(["timedatectl", "list-timezones"], timeout=10)
+        zones = [z for z in out.splitlines() if z]
+        CACHE["timezones"] = zones or [
+            "UTC",
+            "Europe/Moscow",
+            "Europe/London",
+            "Europe/Berlin",
+            "Asia/Almaty",
+            "Asia/Tbilisi",
+            "Asia/Yerevan",
+            "America/New_York",
+        ]
+    return CACHE["timezones"]
+
+
+def keymaps() -> list[str]:
+    if "keymaps" not in CACHE:
+        out = capture(["localectl", "list-keymaps"], timeout=10)
+        maps = [k for k in out.splitlines() if k]
+        CACHE["keymaps"] = maps or ["us", "ru", "de", "fr", "es", "tr", "uk"]
+    return CACHE["keymaps"]
+
+
+def nm_running() -> bool:
+    return capture(["nmcli", "-t", "-f", "RUNNING", "general"], timeout=5) == "running"
+
+
+def network_status() -> dict[str, Any]:
+    if not shutil.which("nmcli"):
+        return {"ready": False, "connections": []}
+    ready = nm_running()
+    conns: list[dict[str, Any]] = []
+    if ready:
+        out = capture(
+            ["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"], timeout=5
+        )
+        for line in out.splitlines():
+            bits = line.split(":")
+            if len(bits) >= 4 and bits[1] in ("ethernet", "wifi"):
+                conns.append(
+                    {
+                        "device": bits[0],
+                        "type": bits[1],
+                        "state": bits[2],
+                        "connection": bits[3],
+                    }
+                )
+    return {"ready": ready, "connections": conns}
+
+
+def wifi_scan() -> list[dict[str, Any]]:
+    if not nm_running():
+        return []
+    out = capture(
+        [
+            "nmcli",
+            "-t",
+            "-f",
+            "SSID,SIGNAL,SECURITY",
+            "device",
+            "wifi",
+            "list",
+            "--rescan",
+            "yes",
+        ],
+        timeout=25,
+    )
+    found: dict[str, dict[str, Any]] = {}
+    for line in out.splitlines():
+        bits = line.split(":")
+        if len(bits) < 3:
+            continue
+        ssid = ":".join(bits[:-2])
+        signal = bits[-2]
+        security = bits[-1]
+        if not ssid:
+            continue
+        try:
+            sig = int(signal)
+        except ValueError:
+            sig = 0
+        item = {"ssid": ssid, "signal": sig, "security": security}
+        if ssid not in found or found[ssid]["signal"] < sig:
+            found[ssid] = item
+    return sorted(found.values(), key=lambda x: -x["signal"])
+
+
+def wifi_connect(ssid: str, password: str) -> None:
+    if not ssid or len(ssid) > 64:
+        raise ValueError("Некорректное имя сети")
+    args = ["nmcli", "device", "wifi", "connect", ssid]
+    if password:
+        args += ["password", password]
+    p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if p.returncode != 0:
+        raise RuntimeError("Не удалось подключиться: " + (p.stdout or "").strip())
+
+
+# ---------------------------------------------------------------------------
+# validation
+# ---------------------------------------------------------------------------
+
+def clean_text(value: Any, name: str, max_len: int = 128, allow_empty: bool = False) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{name}: ожидается строка")
+    value = value.strip()
+    if not value and not allow_empty:
+        raise ValueError(f"{name}: не может быть пустым")
+    if len(value) > max_len:
+        raise ValueError(f"{name}: слишком длинное")
+    if "\n" in value or "\r" in value or "\x00" in value:
+        raise ValueError(f"{name}: содержит недопустимые символы")
+    return value
+
+
+def clean_password(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{name}: пароль не может быть пустым")
+    if len(value) > 128 or "\n" in value or "\r" in value or "\x00" in value:
+        raise ValueError(f"{name}: недопустимый пароль")
+    return value
+
+
+def validate(cfg: dict[str, Any]) -> dict[str, Any]:
+    disk = clean_text(cfg.get("disk"), "disk")
+    if not re.fullmatch(r"/dev/(sd[a-z]+|nvme\d+n\d+|vd[a-z]+|xvd[a-z]+|mmcblk\d+)", disk):
+        raise ValueError("Некорректное имя диска")
+
+    d = find_disk(disk)
+    if d is None:
+        raise ValueError("Диск не найден")
+    if d["live"]:
+        raise ValueError("Нельзя устанавливать на диск, с которого загружен установщик")
+
+    mode = cfg.get("mode")
+    if mode not in ("auto", "manual"):
+        raise ValueError("Некорректный режим разметки")
+
+    filesystem = cfg.get("filesystem", "ext4")
+    if filesystem not in FILESYSTEMS:
+        raise ValueError("Некорректная файловая система")
+
+    desktop = cfg.get("desktop", "plasma")
+    if desktop not in DESKTOPS:
+        raise ValueError("Некорректный рабочий стол")
+
+    kernel = cfg.get("kernel", "linux")
+    if kernel not in KERNELS:
+        raise ValueError("Некорректное ядро")
+
+    bootloader = cfg.get("bootloader", "systemd-boot" if uefi() else "grub")
+    if bootloader not in BOOTLOADERS:
+        raise ValueError("Некорректный загрузчик")
+    if not uefi():
+        bootloader = "grub"
+
+    hostname = clean_text(cfg.get("hostname", "archlinux"), "hostname", 63)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", hostname):
+        raise ValueError("Некорректное имя компьютера")
+
+    username = clean_text(cfg.get("username"), "username", 32)
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]*", username) or username == "root":
+        raise ValueError("Некорректное имя пользователя")
+
+    password = clean_password(cfg.get("password"), "password")
+    root_password = cfg.get("root_password") or password
+    root_password = clean_password(root_password, "root_password")
+
+    timezone = clean_text(cfg.get("timezone", "UTC"), "timezone", 64)
+    if "/" in timezone and ".." in timezone:
+        raise ValueError("Некорректный часовой пояс")
+    if timezone not in timezones():
+        raise ValueError("Неизвестный часовой пояс")
+
+    keymap = clean_text(cfg.get("keymap", "us"), "keymap", 32)
+    if keymap not in keymaps():
+        raise ValueError("Неизвестная раскладка клавиатуры")
+
+    locale = cfg.get("locale", "en_US.UTF-8")
+    if locale not in LOCALES:
+        raise ValueError("Некорректная локаль")
+
+    encrypt = bool(cfg.get("encrypt"))
+    luks_password = ""
+    if encrypt:
+        luks_password = clean_password(cfg.get("luks_password"), "luks_password")
+
+    root_part = ""
+    boot_part = ""
+    if mode == "manual":
+        root_part = clean_text(cfg.get("root_part"), "root_part")
+        boot_part = clean_text(cfg.get("boot_part"), "boot_part")
+        parts = {p["path"] for p in d["partitions"]}
+        if root_part not in parts:
+            raise ValueError("Корневой раздел не принадлежит выбранному диску")
+        if boot_part not in parts:
+            raise ValueError("Загрузочный раздел не принадлежит выбранному диску")
+        if root_part == boot_part:
+            raise ValueError("Корневой и загрузочный разделы должны различаться")
+
+    return {
+        "disk": disk,
+        "mode": mode,
+        "filesystem": filesystem,
+        "desktop": desktop,
+        "kernel": kernel,
+        "bootloader": bootloader,
+        "hostname": hostname,
+        "username": username,
+        "password": password,
+        "root_password": root_password,
+        "timezone": timezone,
+        "keymap": keymap,
+        "locale": locale,
+        "encrypt": encrypt,
+        "luks_password": luks_password,
+        "root_part": root_part,
+        "boot_part": boot_part,
+        "gaming": bool(cfg.get("gaming")),
+        "steam": bool(cfg.get("steam")),
+        "flatpak": bool(cfg.get("flatpak")),
+        "sober": bool(cfg.get("sober")),
+        "extra_packages": cfg.get("extra_packages") or [],
+    }
+
+
+# ---------------------------------------------------------------------------
+# installer
+# ---------------------------------------------------------------------------
+
+def build_chroot_script(c: dict[str, Any], cmdline: str, grub_cmdline: str, microcode: str, root_disk: str) -> str:
+    q = shlex.quote
+    desktop = DESKTOPS[c["desktop"]]
+    packages = c["desktop"]
+    script = r"""#!/usr/bin/env bash
+set -euo pipefail
+export LANG=C
+
+# --- время и локаль -------------------------------------------------------
+ln -sf /usr/share/zoneinfo/@@TZ@@ /etc/localtime
+hwclock --systohc || true
+
+grep -q '^en_US.UTF-8 UTF-8' /etc/locale.gen || echo 'en_US.UTF-8 UTF-8' >> /etc/locale.gen
+grep -q '^@@LOCALE@@ UTF-8' /etc/locale.gen || echo '@@LOCALE@@ UTF-8' >> /etc/locale.gen
+locale-gen
+echo 'LANG=@@LOCALE@@' > /etc/locale.conf
+
+echo 'KEYMAP=@@KEYMAP@@' > /etc/vconsole.conf
+mkdir -p /etc/X11/xorg.conf.d
+cat > /etc/X11/xorg.conf.d/00-keyboard.conf <<'XEOF'
+Section "InputClass"
+    Identifier "system-keyboard"
+    MatchIsKeyboard "on"
+    Option "XkbLayout" "@@KEYMAP@@"
+EndSection
+XEOF
+
+# --- сеть и имя -----------------------------------------------------------
+echo '@@HOSTNAME@@' > /etc/hostname
+cat > /etc/hosts <<'HEOF'
+127.0.0.1   localhost
+::1         localhost
+127.0.1.1   @@HOSTNAME@@.localdomain @@HOSTNAME@@
+HEOF
+
+# --- пользователи ---------------------------------------------------------
+printf '%s\n%s\n' @@ROOTPW@@ @@ROOTPW@@ | passwd root
+if ! id @@USER@@ >/dev/null 2>&1; then
+  useradd -m -G wheel -s /bin/bash @@USER@@
+fi
+printf '%s\n%s\n' @@USERPW@@ @@USERPW@@ | passwd @@USER@@
+echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel
+chmod 440 /etc/sudoers.d/10-wheel
+
+# --- службы ---------------------------------------------------------------
+systemctl enable NetworkManager.service
+systemctl enable systemd-timesyncd.service
+systemctl enable fstrim.timer
+
+# --- initramfs ------------------------------------------------------------
+if [[ "@@ENCRYPT@@" == "1" ]]; then
+  sed -i 's/^HOOKS=.*/HOOKS=(base udev autodetect microcode modconf kms keyboard keymap consolefont block encrypt filesystems fsck)/' /etc/mkinitcpio.conf
+fi
+if [[ "@@FS@@" == "btrfs" ]]; then
+  sed -i 's/^MODULES=.*/MODULES=(btrfs)/' /etc/mkinitcpio.conf
+fi
+mkinitcpio -P
+
+# --- загрузчик ------------------------------------------------------------
+@@BOOTLOADER_BLOCK@@
+
+# --- дополнительные пакеты ------------------------------------------------
+@@EXTRAS_BLOCK@@
+
+echo "ARCHGUI_CHROOT_DONE"
+"""
+    bootloader_block = ""
+    if c["bootloader"] == "systemd-boot":
+        bootloader_block = f"""bootctl --path=/boot install
+mkdir -p /boot/loader/entries
+cat > /boot/loader/loader.conf <<'LEOF'
+default arch.conf
+timeout 3
+editor no
+LEOF
+cat > /boot/loader/entries/arch.conf <<'AEOF'
+title   Arch Linux
+linux   /vmlinuz-{c["kernel"]}
+initrd  /initramfs-{c["kernel"]}.img
+options {cmdline}
+AEOF
+"""
+    else:
+        grub_install = (
+            "grub-install --target=x86_64-efi --efi-directory=/boot --bootloader-id=Arch --recheck"
+            if uefi()
+            else f"grub-install --target=i386-pc --recheck {shlex.quote(root_disk)}"
+        )
+        bootloader_block = f"""{grub_install}
+sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet"/' /etc/default/grub || true
+if grep -q '^GRUB_CMDLINE_LINUX=' /etc/default/grub; then
+  sed -i 's|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX="{grub_cmdline}"|' /etc/default/grub
+else
+  echo 'GRUB_CMDLINE_LINUX="{grub_cmdline}"' >> /etc/default/grub
+fi
+if grep -q '^GRUB_DISABLE_OS_PROBER=' /etc/default/grub; then
+  sed -i 's/^GRUB_DISABLE_OS_PROBER=.*/GRUB_DISABLE_OS_PROBER=false/' /etc/default/grub
+else
+  echo 'GRUB_DISABLE_OS_PROBER=false' >> /etc/default/grub
+fi
+grub-mkconfig -o /boot/grub/grub.cfg
+"""
+
+    extras: list[str] = []
+    if desktop["service"]:
+        extras.append(f"systemctl enable {desktop['service']}")
+    if c["gaming"] or c["steam"]:
+        extras.append(
+            "sed -i '/^#\\[multilib\\]$/,/^#Include = \\/etc\\/pacman.d\\/mirrorlist$/ s/^#//' /etc/pacman.conf"
+        )
+        extras.append("pacman -Sy --noconfirm")
+        extras.append("pacman -S --noconfirm --needed steam || echo 'WARN: steam не установился'")
+    if c["flatpak"] or c["sober"]:
+        extras.append("pacman -S --noconfirm --needed flatpak")
+        extras.append(
+            "flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo"
+        )
+        extras.append("flatpak install -y --system flathub org.vinegarhq.Sober || echo 'WARN: Sober не установился'")
+    if c["extra_packages"]:
+        safe = " ".join(
+            shlex.quote(p)
+            for p in c["extra_packages"]
+            if isinstance(p, str) and re.fullmatch(r"[A-Za-z0-9@._+][A-Za-z0-9@._+-]*", p)
+        )
+        if safe:
+            extras.append(f"pacman -S --noconfirm --needed {safe} || echo 'WARN: доп. пакеты установились не все'")
+
+    script = script.replace("@@TZ@@", q(c["timezone"]))
+    script = script.replace("@@LOCALE@@", c["locale"])
+    script = script.replace("@@KEYMAP@@", c["keymap"])
+    script = script.replace("@@HOSTNAME@@", c["hostname"])
+    script = script.replace("@@ROOTPW@@", q(c["root_password"]))
+    script = script.replace("@@USERPW@@", q(c["password"]))
+    script = script.replace("@@USER@@", q(c["username"]))
+    script = script.replace("@@ENCRYPT@@", "1" if c["encrypt"] else "0")
+    script = script.replace("@@FS@@", c["filesystem"])
+    script = script.replace("@@BOOTLOADER_BLOCK@@", bootloader_block)
+    script = script.replace("@@EXTRAS_BLOCK@@", "\n".join(extras))
+    return script
+
+
+def target_packages(c: dict[str, Any]) -> list[str]:
+    pkgs: list[str] = [
+        "base",
+        "sudo",
+        "networkmanager",
+        "nano",
+        "vim",
+        "less",
+        "man-db",
+        "man-pages",
+        "texinfo",
+        "dosfstools",
+        "e2fsprogs",
+        "btrfs-progs",
+        "xfsprogs",
+        "cryptsetup",
+        "lvm2",
+        "grub",
+        "os-prober",
+        "ntfs-3g",
+        c["kernel"],
+        "linux-firmware",
+    ]
+    vendor = cpu_vendor()
+    if vendor == "intel":
+        pkgs.append("intel-ucode")
+    elif vendor == "amd":
+        pkgs.append("amd-ucode")
+
+    desktop = DESKTOPS[c["desktop"]]
+    if c["desktop"] != "none":
+        pkgs += desktop["packages"]
+        pkgs += [
+            "xorg-server", "xorg-xinit", "xorg-xrandr", "xorg-setxkbmap",
+            "mesa", "xf86-video-vesa",
+            "pipewire", "pipewire-pulse", "pipewire-alsa", "wireplumber",
+            "noto-fonts", "noto-fonts-emoji",
+        ]
+    if uefi():
+        pkgs.append("efibootmgr")
+    return pkgs
+
+
+def unmount_disk(path: str) -> None:
+    """Размонтирует всё, что смонтировано с выбранного диска."""
+    data = find_disk(path)
+    if not data:
+        return
+    for part in data.get("partitions") or []:
+        mountpoints = [str(m) for m in (part.get("mountpoints") or [])]
+        for mountpoint in sorted(mountpoints, key=len, reverse=True):
+            cmd(["umount", mountpoint], check=False)
+        device = str(part.get("path") or "")
+        if device:
+            cmd(["umount", device], check=False)
+
+
+def install_thread(cfg: dict[str, Any]) -> None:
+    with STATE_LOCK:
+        STATE.update({"running": True, "done": False, "error": None, "step": "prepare", "lines": []})
+
+    mounted = False
+    luks_open = False
+    try:
+        c = validate(cfg)
+        disk = c["disk"]
+        fs = c["filesystem"]
+        log(f"Установка Arch Linux на {disk} ({fs}, {c['desktop']})")
+
+        # --- разметка -----------------------------------------------------
+        set_step("partition")
+        if c["mode"] == "auto":
+            log("Стираю таблицу разделов и создаю новую")
+            cmd(["swapoff", "-a"], check=False)
+            cmd(["umount", "-R", "/mnt"], check=False)
+            unmount_disk(disk)
+            cmd(["sgdisk", "--zap-all", disk])
+            if uefi():
+                cmd(["sgdisk", "-n", "1:0:+512M", "-t", "1:ef00", "-c", "1:EFI", disk])
+                cmd(["sgdisk", "-n", "2:0:0", "-t", "2:8300", "-c", "2:Arch", disk])
+                boot_part = part_path(disk, 1)
+                root_part = part_path(disk, 2)
+            else:
+                cmd(["sgdisk", "-n", "1:0:+2M", "-t", "1:ef02", "-c", "1:BIOS", disk])
+                cmd(["sgdisk", "-n", "2:0:+512M", "-t", "2:8300", "-c", "2:boot", disk])
+                cmd(["sgdisk", "-n", "3:0:0", "-t", "3:8300", "-c", "3:Arch", disk])
+                boot_part = part_path(disk, 2)
+                root_part = part_path(disk, 3)
+            cmd(["partprobe", disk], check=False)
+            cmd(["udevadm", "settle"])
+            time.sleep(1)
+        else:
+            boot_part = c["boot_part"]
+            root_part = c["root_part"]
+            cmd(["swapoff", "-a"], check=False)
+            cmd(["umount", "-R", "/mnt"], check=False)
+            unmount_disk(disk)
+            log(f"Использую разделы: boot={boot_part}, root={root_part}")
+
+        if not os.path.exists(root_part) or not os.path.exists(boot_part):
+            raise RuntimeError("Разделы не найдены после разметки")
+
+        # --- форматирование ----------------------------------------------
+        set_step("format")
+        if uefi():
+            cmd(["mkfs.fat", "-F32", "-n", "EFI", boot_part])
+        else:
+            cmd(["mkfs.ext4", "-F", "-L", "boot", boot_part])
+
+        root_dev = root_part
+        if c["encrypt"]:
+            log("Создаю LUKS-контейнер")
+            cmd(["cryptsetup", "close", "cryptroot"], check=False)
+            cmd(
+                ["cryptsetup", "luksFormat", "--batch-mode", "--type", "luks2",
+                 "--pbkdf", "argon2id", "--key-file", "-", root_part],
+                input_text=c["luks_password"] + "\n",
+            )
+            cmd(
+                ["cryptsetup", "open", "--key-file", "-", root_part, "cryptroot"],
+                input_text=c["luks_password"] + "\n",
+            )
+            luks_open = True
+            root_dev = "/dev/mapper/cryptroot"
+
+        if fs == "btrfs":
+            cmd(["mkfs.btrfs", "-f", "-L", "arch", root_dev])
+        elif fs == "xfs":
+            cmd(["mkfs.xfs", "-f", "-L", "arch", root_dev])
+        else:
+            cmd(["mkfs.ext4", "-F", "-L", "arch", root_dev])
+
+        # --- монтирование -------------------------------------------------
+        set_step("mount")
+        cmd(["mkdir", "-p", "/mnt"])
+        if fs == "btrfs":
+            cmd(["mount", root_dev, "/mnt"])
+            cmd(["btrfs", "subvolume", "create", "/mnt/@"])
+            cmd(["btrfs", "subvolume", "create", "/mnt/@home"])
+            cmd(["umount", "/mnt"])
+            cmd(["mount", "-o", "compress=zstd,noatime,subvol=@", root_dev, "/mnt"])
+            cmd(["mkdir", "-p", "/mnt/home"])
+            cmd(["mount", "-o", "compress=zstd,noatime,subvol=@home", root_dev, "/mnt/home"])
+        else:
+            cmd(["mount", root_dev, "/mnt"])
+        cmd(["mkdir", "-p", "/mnt/boot"])
+        cmd(["mount", boot_part, "/mnt/boot"])
+        mounted = True
+
+        # --- базовая система ---------------------------------------------
+        set_step("bootstrap")
+        cmd(["timedatectl", "set-ntp", "true"], check=False)
+        log("Обновляю keyring и зеркала")
+        cmd(["pacman", "-Sy", "--noconfirm", "--needed", "archlinux-keyring"], check=False)
+        pkgs = target_packages(c)
+        log("Устанавливаю пакеты: " + " ".join(pkgs))
+        cmd(["pacstrap", "-K", "/mnt", *pkgs])
+        fstab = capture(["genfstab", "-U", "/mnt"])
+        Path("/mnt/etc/fstab").write_text(fstab + "\n")
+
+        # --- параметры загрузки ------------------------------------------
+        set_step("configure")
+        root_uuid = capture(["blkid", "-s", "UUID", "-o", "value", root_dev])
+        luks_uuid = capture(["blkid", "-s", "UUID", "-o", "value", root_part]) if c["encrypt"] else ""
+        opts = []
+        if c["encrypt"]:
+            opts.append(f"cryptdevice=UUID={luks_uuid}:cryptroot")
+        opts.append(f"root=UUID={root_uuid}")
+        opts += ["rw", "quiet", "loglevel=3"]
+        if fs == "btrfs":
+            opts.append("rootflags=subvol=@")
+        cmdline = " ".join(opts)
+        # GRUB сам добавляет root=UUID=... по fstab, поэтому не дублируем его.
+        grub_cmdline = " ".join(o for o in opts if not o.startswith("root="))
+        microcode = "intel-ucode" if cpu_vendor() == "intel" else ("amd-ucode" if cpu_vendor() == "amd" else "")
+
+        script = build_chroot_script(c, cmdline, grub_cmdline, microcode, disk)
+        script_path = Path("/mnt/root/archgui-install.sh")
+        script_path.write_text(script)
+        script_path.chmod(0o700)
+        log("Настраиваю установленную систему")
+        cmd(["arch-chroot", "/mnt", "/bin/bash", "/root/archgui-install.sh"])
+        script_path.unlink(missing_ok=True)
+
+        set_step("done")
+        with STATE_LOCK:
+            STATE["done"] = True
+        log("Готово. Можно перезагружаться.")
+    except Exception as exc:  # noqa: BLE001
+        with STATE_LOCK:
+            STATE["error"] = str(exc)
+        log(f"ОШИБКА: {exc}")
+    finally:
+        try:
+            cmd(["umount", "-R", "/mnt"], check=False)
+        except Exception:
+            pass
+        if mounted:
+            pass
+        if luks_open:
+            cmd(["cryptsetup", "close", "cryptroot"], check=False)
+        with STATE_LOCK:
+            STATE["running"] = False
+
+
+# ---------------------------------------------------------------------------
+# HTTP
+# ---------------------------------------------------------------------------
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "archgui/1.0"
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        pass
+
+    def _json(self, obj: Any, status: int = 200) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self) -> dict[str, Any]:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        raw = self.rfile.read(length) if length else b"{}"
+        if not raw:
+            return {}
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Ожидается JSON-объект")
+        return data
+
+    def _static(self, path: str) -> None:
+        if path in ("", "/"):
+            path = "/index.html"
+        path = urllib.parse.unquote(path)
+        target = (STATIC_DIR / path.lstrip("/")).resolve()
+        if STATIC_DIR.resolve() not in target.parents and target != STATIC_DIR.resolve():
+            self.send_error(403)
+            return
+        if not target.is_file():
+            self.send_error(404)
+            return
+        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        body = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith("text/") else ""))
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        try:
+            if path == "/api/ping":
+                self._json({"ok": True})
+            elif path == "/api/system":
+                self._json(
+                    {
+                        "uefi": uefi(),
+                        "cpu_vendor": cpu_vendor(),
+                        "memory_kb": int(
+                            (Path("/proc/meminfo").read_text().split()[1])
+                            if Path("/proc/meminfo").exists()
+                            else 0
+                        ),
+                        "timezones": timezones(),
+                        "keymaps": keymaps(),
+                        "locales": LOCALES,
+                        "live_disk": ", ".join(sorted(live_medium_disks())),
+                        "timezone": capture(["timedatectl", "show", "-p", "Timezone", "--value"]) or "UTC",
+                        "bootloader_default": "systemd-boot" if uefi() else "grub",
+                        "network": network_status(),
+                    }
+                )
+            elif path == "/api/disks":
+                self._json({"disks": lsblk_disks()})
+            elif path == "/api/network":
+                self._json(network_status())
+            elif path == "/api/wifi":
+                self._json({"networks": wifi_scan()})
+            elif path == "/api/install/log":
+                qs = urllib.parse.parse_qs(parsed.query)
+                try:
+                    offset = max(0, int(qs.get("offset", ["0"])[0]))
+                except ValueError:
+                    offset = 0
+                with STATE_LOCK:
+                    lines = STATE["lines"]
+                    offset = min(offset, len(lines))
+                    payload = {
+                        "lines": lines[offset:],
+                        "offset": len(lines),
+                        "running": STATE["running"],
+                        "done": STATE["done"],
+                        "error": STATE["error"],
+                        "step": STATE["step"],
+                    }
+                self._json(payload)
+            elif path == "/api/partition/status":
+                global PART_EDITOR
+                with PART_LOCK:
+                    running = PART_EDITOR is not None and PART_EDITOR.poll() is None
+                self._json({"running": running})
+            else:
+                self._static(path)
+        except Exception as exc:  # noqa: BLE001
+            self._json({"error": str(exc)}, 500)
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = urllib.parse.urlparse(self.path).path
+        try:
+            body = self._body()
+            if path == "/api/wifi/connect":
+                wifi_connect(clean_text(body.get("ssid"), "ssid", 64), body.get("password") or "")
+                self._json({"ok": True})
+            elif path == "/api/partition/editor":
+                disk = clean_text(body.get("disk"), "disk")
+                d = find_disk(disk)
+                if d is None or d["live"]:
+                    raise ValueError("Нельзя редактировать этот диск")
+                if not shutil.which("xterm") or not shutil.which("cfdisk"):
+                    raise RuntimeError("xterm/cfdisk не найдены")
+                env = dict(os.environ)
+                env["DISPLAY"] = ":0"
+                env["HOME"] = "/root"
+                env["XAUTHORITY"] = env.get("XAUTHORITY") or "/root/.Xauthority"
+                with PART_LOCK:
+                    global PART_EDITOR
+                    if PART_EDITOR is not None and PART_EDITOR.poll() is None:
+                        raise RuntimeError("Редактор уже запущен")
+                    PART_EDITOR = subprocess.Popen(
+                        ["xterm", "-fullscreen", "-e", "cfdisk", disk],
+                        env=env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                self._json({"ok": True})
+            elif path == "/api/install":
+                with STATE_LOCK:
+                    if STATE["running"]:
+                        raise RuntimeError("Установка уже идёт")
+                    STATE["running"] = True
+                threading.Thread(target=install_thread, args=(body,), daemon=True).start()
+                self._json({"ok": True})
+            elif path == "/api/reboot":
+                subprocess.Popen(["systemctl", "reboot"])
+                self._json({"ok": True})
+            elif path == "/api/poweroff":
+                subprocess.Popen(["systemctl", "poweroff"])
+                self._json({"ok": True})
+            else:
+                self._json({"error": "not found"}, 404)
+        except Exception as exc:  # noqa: BLE001
+            self._json({"error": str(exc)}, 400)
+
+
+def main() -> None:
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    server.daemon_threads = True
+    print(f"archgui backend on http://{HOST}:{PORT}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,47 @@
+name: build-iso
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /usr/share/swift || true
+
+      - name: Build Arch GUI Installer ISO
+        run: |
+          docker run --privileged --rm \
+            -v "$PWD":/build -w /build \
+            archlinux:latest \
+            bash -c "pacman -Syu --noconfirm --needed archiso && ./build.sh"
+
+      - name: Show result
+        run: ls -lh out/
+
+      - name: Upload ISO artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: archgui-iso
+          path: out/*.iso
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Publish ISO release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: iso-${{ github.run_number }}
+          name: Arch GUI Installer ISO ${{ github.run_number }}
+          body: |
+            Автоматическая сборка графического установщика Arch Linux.
+          files: out/*.iso
