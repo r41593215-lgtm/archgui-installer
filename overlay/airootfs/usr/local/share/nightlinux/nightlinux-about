@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Night Linux — окно «О системе».
+set -u
+
+escape() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+. /etc/os-release 2>/dev/null || true
+name="${PRETTY_NAME:-Night Linux}"
+build="$(cat /etc/nightlinux-build 2>/dev/null || echo '—')"
+host="$(hostname 2>/dev/null || echo '—')"
+kernel="$(uname -r 2>/dev/null || echo '—')"
+cpu="$(lscpu 2>/dev/null | awk -F: '/^Model name/{gsub(/^[ \t]+/, "", $2); print $2; exit}')"
+[ -n "${cpu:-}" ] || cpu="$(uname -m 2>/dev/null || echo '—')"
+cores="$(nproc 2>/dev/null || echo '?')"
+mem_total="$(awk '/^MemTotal/{printf "%.1f", $2/1024/1024}' /proc/meminfo 2>/dev/null || echo '?')"
+mem_used="$(free -m 2>/dev/null | awk '/^Mem:/{printf "%.1f", $3/1024}')"
+[ -n "${mem_used:-}" ] || mem_used="?"
+disk="$(df -h / 2>/dev/null | awk 'NR==2{print $3" / "$2}')"
+[ -n "${disk:-}" ] || disk="—"
+session="${XDG_CURRENT_DESKTOP:-${DESKTOP_SESSION:-}}"
+
+text="$(printf '<b><span size="x-large">%s</span></b>\n\n<b>Сборка:</b> %s\n<b>Компьютер:</b> %s\n<b>Ядро:</b> %s\n<b>Процессор:</b> %s (%s ядер)\n<b>Память:</b> %s ГБ из %s ГБ\n<b>Диск /:</b> %s\n<b>Графическая сессия:</b> %s' \
+  "$(escape "$name")" "$(escape "$build")" "$(escape "$host")" "$(escape "$kernel")" \
+  "$(escape "$cpu")" "$(escape "$cores")" "$(escape "$mem_used")" "$(escape "$mem_total")" \
+  "$(escape "$disk")" "$(escape "${session:-—}")")"
+
+plain="$(printf '%b\n' "$text" | sed -e 's/<[^>]*>//g')"
+
+icon=/usr/share/nightlinux/nightlinux-icon.png
+[ -f "$icon" ] || icon=nightlinux
+
+if command -v zenity >/dev/null 2>&1; then
+  zenity --info --title="Night Linux" --window-icon="$icon" --width=480 --no-wrap --text="$text"
+elif command -v kdialog >/dev/null 2>&1; then
+  kdialog --title "Night Linux" --icon "$icon" --msgbox "$plain"
+elif command -v yad >/dev/null 2>&1; then
+  yad --info --title="Night Linux" --image="$icon" --width=480 --text="$text" --button=OK:0
+else
+  printf '%s\n' "$plain"
+fi

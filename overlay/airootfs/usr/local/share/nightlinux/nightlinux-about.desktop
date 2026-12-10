@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=О системе Night Linux
+Name[en]=About Night Linux
+Comment=Сведения о компьютере и сборке Night Linux
+Comment[en]=Information about the computer and the Night Linux build
+Exec=nightlinux-about
+Icon=/usr/share/nightlinux/nightlinux-icon.png
+Terminal=false
+Categories=System;Settings;
+Keywords=about;system;night;linux;сведения;система;компьютер;

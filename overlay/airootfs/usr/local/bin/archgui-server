@@ -429,7 +429,7 @@ def validate(cfg: dict[str, Any]) -> dict[str, Any]:
     if not uefi():
         bootloader = "grub"
 
-    hostname = clean_text(cfg.get("hostname", "archlinux"), "hostname", 63)
+    hostname = clean_text(cfg.get("hostname", "nightlinux"), "hostname", 63)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", hostname):
         raise ValueError("Некорректное имя компьютера")
 
@@ -553,9 +553,83 @@ systemctl enable NetworkManager.service
 systemctl enable systemd-timesyncd.service
 systemctl enable fstrim.timer
 
+# --- Night Linux: фирменное оформление ------------------------------------
+BRAND_SRC=/usr/local/share/nightlinux
+if [[ -d "$BRAND_SRC" ]]; then
+  mkdir -p /usr/share/nightlinux /usr/share/plymouth/themes/nightlinux /usr/local/bin /usr/share/applications /etc/fastfetch
+  cp -f "$BRAND_SRC/moon.png" /usr/share/nightlinux/moon.png 2>/dev/null || true
+  cp -f "$BRAND_SRC/logo.txt" /usr/share/nightlinux/logo.txt 2>/dev/null || true
+  cp -f "$BRAND_SRC/nightlinux-icon.png" /usr/share/nightlinux/nightlinux-icon.png 2>/dev/null || true
+  cp -f "$BRAND_SRC/fastfetch.jsonc" /usr/share/nightlinux/fastfetch.jsonc 2>/dev/null || true
+  cp -f "$BRAND_SRC/fastfetch.jsonc" /etc/fastfetch/config.jsonc 2>/dev/null || true
+  if [[ -d "$BRAND_SRC/plymouth/nightlinux" ]]; then
+    cp -a "$BRAND_SRC/plymouth/nightlinux/." /usr/share/plymouth/themes/nightlinux/
+    chmod 644 /usr/share/plymouth/themes/nightlinux/* 2>/dev/null || true
+  fi
+  if [[ -f "$BRAND_SRC/nightlinux-about" ]]; then
+    install -m 755 "$BRAND_SRC/nightlinux-about" /usr/local/bin/nightlinux-about
+  fi
+  if [[ -f "$BRAND_SRC/nightlinux-about.desktop" ]]; then
+    install -m 644 "$BRAND_SRC/nightlinux-about.desktop" /usr/share/applications/nightlinux-about.desktop
+  fi
+fi
+
+cat > /usr/lib/os-release <<'OSREL'
+NAME="Night Linux"
+PRETTY_NAME="Night Linux"
+ID=nightlinux
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;150;200;255"
+HOME_URL="https://github.com/r41593215-lgtm/archgui-installer"
+DOCUMENTATION_URL="https://wiki.archlinux.org/"
+SUPPORT_URL="https://github.com/r41593215-lgtm/archgui-installer/issues"
+LOGO=nightlinux
+OSREL
+ln -sf ../usr/lib/os-release /etc/os-release
+
+date '+%Y.%m.%d' > /etc/nightlinux-build
+cat > /etc/nightlinux-release <<'NREL'
+NIGHTLINUX_NAME="Night Linux"
+NIGHTLINUX_CHANNEL="rolling"
+NREL
+
+cat > /etc/issue <<'ISSUE'
+Night Linux \r (\l)
+ISSUE
+
+cat > /etc/profile.d/nightlinux-fetch.sh <<'NPROFILE'
+if [ -z "${NIGHTLINUX_MOTD_SHOWN:-}" ] && [ -t 1 ] && command -v fastfetch >/dev/null 2>&1; then
+  export NIGHTLINUX_MOTD_SHOWN=1
+  fastfetch --config /etc/fastfetch/config.jsonc 2>/dev/null || true
+fi
+NPROFILE
+chmod 644 /etc/profile.d/nightlinux-fetch.sh
+
+if ! grep -q 'NIGHTLINUX_MOTD' /etc/bash.bashrc 2>/dev/null; then
+  cat >> /etc/bash.bashrc <<'NBASHRC'
+
+# NIGHTLINUX_MOTD: логотип и сведения о системе в каждом новом терминале
+if [ -z "${NIGHTLINUX_MOTD_SHOWN:-}" ] && [ -t 1 ] && command -v fastfetch >/dev/null 2>&1; then
+  export NIGHTLINUX_MOTD_SHOWN=1
+  fastfetch --config /etc/fastfetch/config.jsonc 2>/dev/null || true
+fi
+NBASHRC
+fi
+
+# Plymouth: заставка с луной при загрузке
+mkdir -p /etc/plymouth
+cat > /etc/plymouth/plymouthd.conf <<'PLYCONF'
+[Daemon]
+Theme=nightlinux
+ShowDelay=0
+PLYCONF
+
 # --- initramfs ------------------------------------------------------------
 if [[ "@@ENCRYPT@@" == "1" ]]; then
-  sed -i 's/^HOOKS=.*/HOOKS=(base udev autodetect microcode modconf kms keyboard keymap consolefont block encrypt filesystems fsck)/' /etc/mkinitcpio.conf
+  sed -i 's/^HOOKS=.*/HOOKS=(base udev autodetect microcode modconf kms keyboard keymap consolefont block plymouth encrypt filesystems fsck)/' /etc/mkinitcpio.conf
+else
+  sed -i 's/^HOOKS=.*/HOOKS=(base udev autodetect microcode modconf kms keyboard keymap consolefont block plymouth filesystems fsck)/' /etc/mkinitcpio.conf
 fi
 if [[ "@@FS@@" == "btrfs" ]]; then
   sed -i 's/^MODULES=.*/MODULES=(btrfs)/' /etc/mkinitcpio.conf
@@ -580,7 +654,7 @@ timeout 3
 editor no
 LEOF
 cat > /boot/loader/entries/arch.conf <<'AEOF'
-title   Arch Linux
+title   Night Linux
 linux   /vmlinuz-{c["kernel"]}
 initrd  /initramfs-{c["kernel"]}.img
 options {cmdline}
@@ -588,12 +662,13 @@ AEOF
 """
     else:
         grub_install = (
-            "grub-install --target=x86_64-efi --efi-directory=/boot --bootloader-id=Arch --recheck"
+            "grub-install --target=x86_64-efi --efi-directory=/boot --bootloader-id=NightLinux --recheck"
             if uefi()
             else f"grub-install --target=i386-pc --recheck {shlex.quote(root_disk)}"
         )
         bootloader_block = f"""{grub_install}
-sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet"/' /etc/default/grub || true
+sed -i 's/^GRUB_DISTRIBUTOR=.*/GRUB_DISTRIBUTOR="Night Linux"/' /etc/default/grub || true
+sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"/' /etc/default/grub || true
 if grep -q '^GRUB_CMDLINE_LINUX=' /etc/default/grub; then
   sed -i 's|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX="{grub_cmdline}"|' /etc/default/grub
 else
@@ -669,6 +744,8 @@ def target_packages(c: dict[str, Any]) -> list[str]:
         "grub",
         "os-prober",
         "ntfs-3g",
+        "plymouth",
+        "fastfetch",
         c["kernel"],
         "linux-firmware",
     ]
@@ -686,6 +763,7 @@ def target_packages(c: dict[str, Any]) -> list[str]:
             "mesa", "xf86-video-vesa",
             "pipewire", "pipewire-pulse", "pipewire-alsa", "wireplumber",
             "noto-fonts", "noto-fonts-emoji",
+            "zenity",
         ]
     if uefi():
         pkgs.append("efibootmgr")
@@ -716,7 +794,7 @@ def install_thread(cfg: dict[str, Any]) -> None:
         c = validate(cfg)
         disk = c["disk"]
         fs = c["filesystem"]
-        log(f"Установка Arch Linux на {disk} ({fs}, {c['desktop']})")
+        log(f"Установка Night Linux на {disk} ({fs}, {c['desktop']})")
 
         # --- разметка -----------------------------------------------------
         set_step("partition")
@@ -809,6 +887,14 @@ def install_thread(cfg: dict[str, Any]) -> None:
         fstab = capture(["genfstab", "-U", "/mnt"])
         Path("/mnt/etc/fstab").write_text(fstab + "\n")
 
+        # Фирменные ресурсы Night Linux из live-окружения попадут в систему.
+        brand_src = Path("/usr/local/share/nightlinux")
+        if brand_src.is_dir():
+            try:
+                shutil.copytree(brand_src, Path("/mnt/usr/local/share/nightlinux"), dirs_exist_ok=True)
+            except OSError as exc:
+                log(f"WARN: не удалось скопировать оформление: {exc}")
+
         # --- параметры загрузки ------------------------------------------
         set_step("configure")
         root_uuid = capture(["blkid", "-s", "UUID", "-o", "value", root_dev])
@@ -817,7 +903,7 @@ def install_thread(cfg: dict[str, Any]) -> None:
         if c["encrypt"]:
             opts.append(f"cryptdevice=UUID={luks_uuid}:cryptroot")
         opts.append(f"root=UUID={root_uuid}")
-        opts += ["rw", "quiet", "loglevel=3"]
+        opts += ["rw", "quiet", "splash", "loglevel=3"]
         if fs == "btrfs":
             opts.append("rootflags=subvol=@")
         cmdline = " ".join(opts)

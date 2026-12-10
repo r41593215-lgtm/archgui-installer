@@ -1,0 +1,26 @@
+{
+  "logo": {
+    "type": "file",
+    "source": "/usr/share/nightlinux/logo.txt",
+    "color": {
+      "1": "bright_cyan"
+    }
+  },
+  "modules": [
+    "title",
+    "os",
+    "host",
+    "kernel",
+    "uptime",
+    "packages",
+    "shell",
+    "display",
+    "de",
+    "wm",
+    "cpu",
+    "gpu",
+    "memory",
+    "disk",
+    "localip"
+  ]
+}

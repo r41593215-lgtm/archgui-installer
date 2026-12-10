@@ -1,0 +1,9 @@
+[Plymouth Theme]
+Name=Night Linux
+Description=Night Linux boot splash with a crescent moon
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/nightlinux
+ScriptFile=/usr/share/plymouth/themes/nightlinux/nightlinux.script
+ConsoleLogBackgroundColor=0x00000000

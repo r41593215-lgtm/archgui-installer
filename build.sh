@@ -41,6 +41,13 @@ cp -a "$RELENG" "$PROFILE"
 echo "==> Накладываю оверлей установщика"
 cp -a overlay/. "$PROFILE/"
 
+# Переименовываем пункты меню загрузки live-ISO в Night Linux.
+for bootdir in efiboot syslinux grub; do
+  if [[ -d "$PROFILE/$bootdir" ]]; then
+    find "$PROFILE/$bootdir" -type f -exec sed -i 's/Arch Linux install medium/Night Linux/g; s/Arch Linux/Night Linux/g' {} + 2>/dev/null || true
+  fi
+done
+
 # /etc/resolv.conf в releng — симлинк на systemd-resolved. Для NetworkManager
 # делаем обычный файл, иначе DNS может не работать до установки.
 rm -f "$PROFILE/airootfs/etc/resolv.conf"

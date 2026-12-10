@@ -8,7 +8,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
 const STEP_META = [
-  { label: 'Начало', title: 'Добро пожаловать', sub: 'Установщик Arch Linux с графическим интерфейсом. Выберите параметры — система сделает всё сама.' },
+  { label: 'Начало', title: 'Добро пожаловать', sub: 'Установщик Night Linux с графическим интерфейсом. Выберите параметры — система сделает всё сама.' },
   { label: 'Сеть', title: 'Подключение к сети', sub: 'Пакеты скачиваются из интернета, поэтому на этом шаге нужно обеспечить подключение.' },
   { label: 'Диск', title: 'Диск и файловая система', sub: 'Выберите, куда установить систему. Автоматическая разметка полностью сотрёт выбранный диск.' },
   { label: 'Система', title: 'Пользователь и система', sub: 'Имя компьютера, учётная запись, язык, время и раскладка клавиатуры.' },
@@ -98,7 +98,7 @@ const S = {
     luks_password2: '',
     boot_part: '',
     root_part: '',
-    hostname: 'archlinux',
+    hostname: 'nightlinux',
     username: '',
     password: '',
     password2: '',
@@ -350,9 +350,9 @@ function renderWelcome() {
   const disks = S.disks.filter((d) => !d.live).length;
   return `
     <div class="hero">
-      <span class="hero-badge">Arch Linux · установка</span>
+      <span class="hero-badge">Night Linux · установка</span>
       <h2>Ваша система.<br>Ваши правила.</h2>
-      <p class="lead">Чистая Arch Linux, выбранный вами рабочий стол и программы. Без лишнего: установщик сам разметит диск, скачает пакеты и настроит загрузку.</p>
+      <p class="lead">Night Linux на базе Arch, выбранный вами рабочий стол и программы. Без лишнего: установщик сам разметит диск, скачает пакеты и настроит загрузку.</p>
       <div class="hero-points">
         <span class="point"><span class="tick-mini">✓</span> Автоматическая или ручная разметка</span>
         <span class="point"><span class="tick-mini">✓</span> Шифрование LUKS2</span>
@@ -701,7 +701,7 @@ function renderSystem() {
     <div class="card">
       <div class="form-grid two">
         <label class="field"><span>Имя компьютера</span>
-          <input id="hostname" spellcheck="false" autocomplete="off" placeholder="archlinux">
+          <input id="hostname" spellcheck="false" autocomplete="off" placeholder="nightlinux">
         </label>
         <label class="field"><span>Часовой пояс</span>
           <input id="timezone" list="tz-list" spellcheck="false" autocomplete="off" placeholder="Europe/Moscow">
@@ -1051,7 +1051,7 @@ async function pollInstall() {
       if (spinner) spinner.style.display = 'none';
       setInstallProgress('done');
       if (!$('#install-result').childElementCount) {
-        showInstallResult('success', 'Arch Linux установлена', 'Можно перезагрузить компьютер и войти в систему.', [
+        showInstallResult('success', 'Night Linux установлена', 'Можно перезагрузить компьютер и войти в систему.', [
           { label: 'Перезагрузить', kind: 'primary', onClick: reboot },
           { label: 'Выключить', kind: 'ghost', onClick: poweroff },
         ]);
