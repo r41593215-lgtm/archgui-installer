@@ -578,6 +578,8 @@ if [[ -d "$BRAND_SRC" ]]; then
 
   # Тема значков NightLinux: луна вместо логотипа меню «Пуск».
   NL_COLOR=ice
+  NL_OUTLINE=none
+  NL_COMBO="$BRAND_SRC/variants/combos/$NL_COLOR-$NL_OUTLINE"
   NL_THEME=/usr/share/icons/NightLinux
   mkdir -p "$NL_THEME/apps/scalable"
   {
@@ -602,19 +604,19 @@ if [[ -d "$BRAND_SRC" ]]; then
   for s in 16 22 24 32 48 64 128 256; do
     mkdir -p "$NL_THEME/apps/$s"
     for n in start-here-kde start-here nightlinux distributor-logo; do
-      cp -f "$BRAND_SRC/variants/icon-$NL_COLOR-$s.png" "$NL_THEME/apps/$s/$n.png" 2>/dev/null || true
+      cp -f "$NL_COMBO/icon-$s.png" "$NL_THEME/apps/$s/$n.png" 2>/dev/null || true
     done
   done
   cp -f "$BRAND_SRC/variants/start-here-kde-symbolic.svg" "$NL_THEME/apps/scalable/start-here-kde-symbolic.svg" 2>/dev/null || true
 
   mkdir -p /usr/share/icons/hicolor/256x256/apps
-  cp -f "$BRAND_SRC/variants/icon-$NL_COLOR.png" /usr/share/icons/hicolor/256x256/apps/nightlinux.png 2>/dev/null || true
+  cp -f "$NL_COMBO/icon.png" /usr/share/icons/hicolor/256x256/apps/nightlinux.png 2>/dev/null || true
   if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
     gtk-update-icon-cache -f -t "$NL_THEME" >/dev/null 2>&1 || true
   fi
 
-  printf 'COLOR=ice\nHEX=#9cc8ff\n' > /etc/nightlinux/theme.conf
+  printf 'COLOR=ice\nOUTLINE=none\nHEX=#9cc8ff\nOUTLINE_HEX=\n' > /etc/nightlinux/theme.conf
 
   # KDE/Plasma: тема значков по умолчанию для всех пользователей.
   mkdir -p /etc/xdg
