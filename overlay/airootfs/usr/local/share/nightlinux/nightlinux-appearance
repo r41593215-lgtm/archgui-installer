@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Night Linux — смена цвета луны (значок меню «Пуск», консоль, заставка).
+set -u
+
+VAR=/usr/share/nightlinux/variants
+SYS_CONF=/etc/nightlinux/theme.conf
+USER_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/nightlinux/theme.conf"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+ICON_HOME="$DATA_HOME/icons/NightLinux"
+SIZES=(16 22 24 32 48 64 128 256)
+
+read_conf() {
+  awk -F= -v k="$1" '$1==k{print $2; exit}' "$2" 2>/dev/null
+}
+
+current="$(read_conf COLOR "$USER_CONF")"
+[ -n "$current" ] || current="$(read_conf COLOR "$SYS_CONF")"
+[ -n "$current" ] || current=ice
+
+if [ ! -r "$VAR/colors.tsv" ]; then
+  zenity --error --title="Night Linux" --text="Не найдены файлы оформления Night Linux." 2>/dev/null || true
+  exit 1
+fi
+
+args=()
+while IFS=$'\t' read -r id name hex; do
+  case "$id" in ''|'#'*) continue ;; esac
+  mark=FALSE
+  [ "$id" = "$current" ] && mark=TRUE
+  args+=("$mark" "$name" "$hex")
+done < "$VAR/colors.tsv"
+
+sel="$(zenity --list --radiolist \
+  --title="Оформление Night Linux" \
+  --text="Выберите цвет луны.\nОн сразу применится к меню «Пуск» и консоли, а заставку загрузки можно обновить следом." \
+  --column=" " --column="Цвет" --column="Оттенок" \
+  --print-column=2 --width=540 --height=470 \
+  "${args[@]}")" || exit 0
+
+sel="${sel%%|*}"
+id="$(awk -F'\t' -v n="$sel" '$2==n{print $1; exit}' "$VAR/colors.tsv")"
+hex="$(awk -F'\t' -v i="$id" '$1==i{print $3; exit}' "$VAR/colors.tsv")"
+name="$(awk -F'\t' -v i="$id" '$1==i{print $2; exit}' "$VAR/colors.tsv")"
+if [ -z "${id:-}" ] || [ -z "${hex:-}" ]; then
+  zenity --error --title="Night Linux" --text="Не удалось определить выбранный цвет." 2>/dev/null || true
+  exit 1
+fi
+
+# --- 1. Значки в профиле пользователя (перекрывают системную тему) ---------
+mkdir -p "$ICON_HOME"
+{
+  echo "[Icon Theme]"
+  echo "Name=NightLinux"
+  echo "Comment=Night Linux moon icons"
+  echo "Inherits=breeze,breeze-dark,hicolor"
+  echo "Directories=apps/16,apps/22,apps/24,apps/32,apps/48,apps/64,apps/128,apps/256,apps/scalable"
+  for s in "${SIZES[@]}"; do
+    echo
+    echo "[apps/$s]"
+    echo "Size=$s"
+    echo "Type=Fixed"
+    echo "Context=Applications"
+  done
+  echo
+  echo "[apps/scalable]"
+  echo "Size=256"
+  echo "Type=Scalable"
+  echo "Context=Applications"
+} > "$ICON_HOME/index.theme"
+
+for s in "${SIZES[@]}"; do
+  d="$ICON_HOME/apps/$s"
+  mkdir -p "$d"
+  for n in start-here-kde start-here nightlinux distributor-logo; do
+    cp -f "$VAR/icon-$id-$s.png" "$d/$n.png"
+  done
+done
+mkdir -p "$ICON_HOME/apps/scalable"
+cp -f "$VAR/start-here-kde-symbolic.svg" "$ICON_HOME/apps/scalable/start-here-kde-symbolic.svg" 2>/dev/null || true
+
+mkdir -p "$DATA_HOME/icons/hicolor/256x256/apps"
+cp -f "$VAR/icon-$id.png" "$DATA_HOME/icons/hicolor/256x256/apps/nightlinux.png"
+
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t "$ICON_HOME" >/dev/null 2>&1 || true
+  gtk-update-icon-cache -f -t "$DATA_HOME/icons/hicolor" >/dev/null 2>&1 || true
+fi
+
+# --- 2. Тема значков KDE / Plasma ------------------------------------------
+if command -v kwriteconfig6 >/dev/null 2>&1; then
+  KWRITE=kwriteconfig6
+elif command -v kwriteconfig5 >/dev/null 2>&1; then
+  KWRITE=kwriteconfig5
+else
+  KWRITE=""
+fi
+if [ -n "$KWRITE" ]; then
+  "$KWRITE" --file kdeglobals --group Icons --key Theme NightLinux
+  if command -v kbuildsycoca6 >/dev/null 2>&1; then
+    kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+  elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+    kbuildsycoca5 --noincremental >/dev/null 2>&1 || true
+  fi
+fi
+
+# Явно обновляем значок кнопки Kickoff, чтобы смена цвета была видна сразу.
+QD=""
+if command -v qdbus6 >/dev/null 2>&1; then
+  QD=qdbus6
+elif command -v qdbus >/dev/null 2>&1; then
+  QD=qdbus
+fi
+if [ -n "$QD" ]; then
+  js="for (const p of panels()) { for (const w of p.widgets()) { if (w.type === 'org.kde.plasma.kickoff') { w.currentConfigGroup = ['General']; w.writeConfig('icon', '$ICON_HOME/apps/256/start-here-kde.png'); } } }"
+  "$QD" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$js" >/dev/null 2>&1 || true
+fi
+
+# --- 3. Меню Whisker в Xfce -------------------------------------------------
+for f in "$HOME"/.config/xfce4/panel/whiskermenu-*.rc; do
+  [ -f "$f" ] || continue
+  sed -i "s|^button-icon=.*|button-icon=$DATA_HOME/icons/hicolor/256x256/apps/nightlinux.png|" "$f" 2>/dev/null || true
+done
+if command -v xfce4-panel >/dev/null 2>&1; then
+  xfce4-panel -r >/dev/null 2>&1 || true
+fi
+
+# --- 4. Логотип в консоли (fastfetch) --------------------------------------
+FF="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/config.jsonc"
+mkdir -p "$(dirname "$FF")"
+[ -f /etc/fastfetch/config.jsonc ] && cp -f /etc/fastfetch/config.jsonc "$FF"
+sed -i "s|\"1\": \"#[0-9a-fA-F]*\"|\"1\": \"$hex\"|" "$FF" 2>/dev/null || true
+
+# --- 5. Сохраняем выбор -----------------------------------------------------
+mkdir -p "$(dirname "$USER_CONF")"
+printf 'COLOR=%s\nHEX=%s\nNAME=%s\n' "$id" "$hex" "$name" > "$USER_CONF"
+
+# --- 6. Заставка загрузки (Plymouth) ---------------------------------------
+if zenity --question --title="Заставка загрузки" \
+  --text="Цвет «$name» применён к меню и консоли.\n\nОбновить заставку загрузки? Потребуется пароль администратора и 10–30 секунд на пересборку initramfs." \
+  --ok-label="Обновить заставку" --cancel-label="Только интерфейс"; then
+  if ! pkexec /usr/local/bin/nightlinux-apply-boot "$id" "$hex" 2>/dev/null; then
+    zenity --warning --title="Night Linux" \
+      --text="Не удалось обновить заставку загрузки.\nЦвет меню и консоли уже сохранён." 2>/dev/null || true
+  fi
+fi
+
+zenity --info --title="Night Linux" --width=420 \
+  --text="Готово: цвет «$name».\n\nНовые терминалы и меню «Пуск» уже используют лунный значок." 2>/dev/null || true

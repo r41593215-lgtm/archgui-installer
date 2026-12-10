@@ -1,10 +1,17 @@
 {
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
   "logo": {
     "type": "file",
     "source": "/usr/share/nightlinux/logo.txt",
     "color": {
-      "1": "bright_cyan"
+      "1": "#9cc8ff"
+    },
+    "padding": {
+      "right": 4
     }
+  },
+  "display": {
+    "separator": "  "
   },
   "modules": [
     "title",

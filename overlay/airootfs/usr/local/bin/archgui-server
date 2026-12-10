@@ -556,21 +556,74 @@ systemctl enable fstrim.timer
 # --- Night Linux: фирменное оформление ------------------------------------
 BRAND_SRC=/usr/local/share/nightlinux
 if [[ -d "$BRAND_SRC" ]]; then
-  mkdir -p /usr/share/nightlinux /usr/share/plymouth/themes/nightlinux /usr/local/bin /usr/share/applications /etc/fastfetch
+  mkdir -p /usr/share/nightlinux /usr/share/plymouth/themes/nightlinux \
+    /usr/local/bin /usr/share/applications /etc/fastfetch /etc/nightlinux
   cp -f "$BRAND_SRC/moon.png" /usr/share/nightlinux/moon.png 2>/dev/null || true
   cp -f "$BRAND_SRC/logo.txt" /usr/share/nightlinux/logo.txt 2>/dev/null || true
   cp -f "$BRAND_SRC/nightlinux-icon.png" /usr/share/nightlinux/nightlinux-icon.png 2>/dev/null || true
   cp -f "$BRAND_SRC/fastfetch.jsonc" /usr/share/nightlinux/fastfetch.jsonc 2>/dev/null || true
   cp -f "$BRAND_SRC/fastfetch.jsonc" /etc/fastfetch/config.jsonc 2>/dev/null || true
+  cp -a "$BRAND_SRC/variants" /usr/share/nightlinux/ 2>/dev/null || true
+
   if [[ -d "$BRAND_SRC/plymouth/nightlinux" ]]; then
     cp -a "$BRAND_SRC/plymouth/nightlinux/." /usr/share/plymouth/themes/nightlinux/
     chmod 644 /usr/share/plymouth/themes/nightlinux/* 2>/dev/null || true
   fi
-  if [[ -f "$BRAND_SRC/nightlinux-about" ]]; then
-    install -m 755 "$BRAND_SRC/nightlinux-about" /usr/local/bin/nightlinux-about
+
+  install -m 755 "$BRAND_SRC/nightlinux-about" /usr/local/bin/nightlinux-about 2>/dev/null || true
+  install -m 644 "$BRAND_SRC/nightlinux-about.desktop" /usr/share/applications/nightlinux-about.desktop 2>/dev/null || true
+  install -m 755 "$BRAND_SRC/nightlinux-appearance" /usr/local/bin/nightlinux-appearance 2>/dev/null || true
+  install -m 644 "$BRAND_SRC/nightlinux-appearance.desktop" /usr/share/applications/nightlinux-appearance.desktop 2>/dev/null || true
+  install -m 755 "$BRAND_SRC/nightlinux-apply-boot" /usr/local/bin/nightlinux-apply-boot 2>/dev/null || true
+
+  # Тема значков NightLinux: луна вместо логотипа меню «Пуск».
+  NL_COLOR=ice
+  NL_THEME=/usr/share/icons/NightLinux
+  mkdir -p "$NL_THEME/apps/scalable"
+  {
+    echo "[Icon Theme]"
+    echo "Name=NightLinux"
+    echo "Comment=Night Linux moon icons"
+    echo "Inherits=breeze,breeze-dark,hicolor"
+    echo "Directories=apps/16,apps/22,apps/24,apps/32,apps/48,apps/64,apps/128,apps/256,apps/scalable"
+    for s in 16 22 24 32 48 64 128 256; do
+      echo
+      echo "[apps/$s]"
+      echo "Size=$s"
+      echo "Type=Fixed"
+      echo "Context=Applications"
+    done
+    echo
+    echo "[apps/scalable]"
+    echo "Size=256"
+    echo "Type=Scalable"
+    echo "Context=Applications"
+  } > "$NL_THEME/index.theme"
+  for s in 16 22 24 32 48 64 128 256; do
+    mkdir -p "$NL_THEME/apps/$s"
+    for n in start-here-kde start-here nightlinux distributor-logo; do
+      cp -f "$BRAND_SRC/variants/icon-$NL_COLOR-$s.png" "$NL_THEME/apps/$s/$n.png" 2>/dev/null || true
+    done
+  done
+  cp -f "$BRAND_SRC/variants/start-here-kde-symbolic.svg" "$NL_THEME/apps/scalable/start-here-kde-symbolic.svg" 2>/dev/null || true
+
+  mkdir -p /usr/share/icons/hicolor/256x256/apps
+  cp -f "$BRAND_SRC/variants/icon-$NL_COLOR.png" /usr/share/icons/hicolor/256x256/apps/nightlinux.png 2>/dev/null || true
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+    gtk-update-icon-cache -f -t "$NL_THEME" >/dev/null 2>&1 || true
   fi
-  if [[ -f "$BRAND_SRC/nightlinux-about.desktop" ]]; then
-    install -m 644 "$BRAND_SRC/nightlinux-about.desktop" /usr/share/applications/nightlinux-about.desktop
+
+  printf 'COLOR=ice\nHEX=#9cc8ff\n' > /etc/nightlinux/theme.conf
+
+  # KDE/Plasma: тема значков по умолчанию для всех пользователей.
+  mkdir -p /etc/xdg
+  if command -v kwriteconfig6 >/dev/null 2>&1; then
+    kwriteconfig6 --file /etc/xdg/kdeglobals --group Icons --key Theme NightLinux || true
+  elif command -v kwriteconfig5 >/dev/null 2>&1; then
+    kwriteconfig5 --file /etc/xdg/kdeglobals --group Icons --key Theme NightLinux || true
+  else
+    printf '\n[Icons]\nTheme=NightLinux\n' >> /etc/xdg/kdeglobals
   fi
 fi
 
@@ -601,7 +654,11 @@ ISSUE
 cat > /etc/profile.d/nightlinux-fetch.sh <<'NPROFILE'
 if [ -z "${NIGHTLINUX_MOTD_SHOWN:-}" ] && [ -t 1 ] && command -v fastfetch >/dev/null 2>&1; then
   export NIGHTLINUX_MOTD_SHOWN=1
-  fastfetch --config /etc/fastfetch/config.jsonc 2>/dev/null || true
+  NL_FF=/etc/fastfetch/config.jsonc
+  if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/config.jsonc" ]; then
+    NL_FF="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/config.jsonc"
+  fi
+  fastfetch --config "$NL_FF" 2>/dev/null || true
 fi
 NPROFILE
 chmod 644 /etc/profile.d/nightlinux-fetch.sh
@@ -612,7 +669,11 @@ if ! grep -q 'NIGHTLINUX_MOTD' /etc/bash.bashrc 2>/dev/null; then
 # NIGHTLINUX_MOTD: логотип и сведения о системе в каждом новом терминале
 if [ -z "${NIGHTLINUX_MOTD_SHOWN:-}" ] && [ -t 1 ] && command -v fastfetch >/dev/null 2>&1; then
   export NIGHTLINUX_MOTD_SHOWN=1
-  fastfetch --config /etc/fastfetch/config.jsonc 2>/dev/null || true
+  NL_FF=/etc/fastfetch/config.jsonc
+  if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/config.jsonc" ]; then
+    NL_FF="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/config.jsonc"
+  fi
+  fastfetch --config "$NL_FF" 2>/dev/null || true
 fi
 NBASHRC
 fi

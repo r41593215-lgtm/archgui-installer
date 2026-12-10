@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Night Linux — применяет цвет луны к системной теме, Plymouth и initramfs.
+# Запускается через pkexec из nightlinux-appearance (нужен root).
+set -euo pipefail
+
+id="${1:?color id required}"
+hex="${2:?color hex required}"
+VAR=/usr/share/nightlinux/variants
+SIZES=(16 22 24 32 48 64 128 256)
+
+[ -f "$VAR/logo-$id.png" ] || { echo "no logo for $id" >&2; exit 1; }
+
+install -m 644 "$VAR/logo-$id.png" /usr/share/plymouth/themes/nightlinux/logo.png
+install -m 644 "$VAR/icon-$id.png" /usr/share/nightlinux/nightlinux-icon.png
+mkdir -p /usr/share/icons/hicolor/256x256/apps
+install -m 644 "$VAR/icon-$id.png" /usr/share/icons/hicolor/256x256/apps/nightlinux.png
+
+for s in "${SIZES[@]}"; do
+  d="/usr/share/icons/NightLinux/apps/$s"
+  mkdir -p "$d"
+  for n in start-here-kde start-here nightlinux distributor-logo; do
+    install -m 644 "$VAR/icon-$id-$s.png" "$d/$n.png"
+  done
+done
+
+mkdir -p /etc/nightlinux
+printf 'COLOR=%s\nHEX=%s\n' "$id" "$hex" > /etc/nightlinux/theme.conf
+
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+  gtk-update-icon-cache -f -t /usr/share/icons/NightLinux >/dev/null 2>&1 || true
+fi
+
+mkinitcpio -P

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Оформление Night Linux
+Name[en]=Night Linux Appearance
+Comment=Цвет луны, значок меню и заставка загрузки
+Comment[en]=Moon color, menu icon and boot splash
+Exec=nightlinux-appearance
+Icon=nightlinux
+Terminal=false
+Categories=Settings;DesktopSettings;System;
+Keywords=theme;color;moon;night;linux;цвет;луна;оформление;заставка;
