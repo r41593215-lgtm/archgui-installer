@@ -128,7 +128,9 @@ fi
 FF="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/config.jsonc"
 mkdir -p "$(dirname "$FF")"
 [ -f /etc/fastfetch/config.jsonc ] && cp -f /etc/fastfetch/config.jsonc "$FF"
-sed -i "s|\"1\": \"#[0-9a-fA-F]*\"|\"1\": \"$hex\"|" "$FF" 2>/dev/null || true
+console_hex="$hex"
+[ "$id" = "black" ] && console_hex="#8fb6ff"
+sed -i "s|\"1\": \"#[0-9a-fA-F]*\"|\"1\": \"$console_hex\"|" "$FF" 2>/dev/null || true
 
 # --- 5. Сохраняем выбор -----------------------------------------------------
 mkdir -p "$(dirname "$USER_CONF")"
