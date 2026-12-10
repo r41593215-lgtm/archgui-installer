@@ -133,6 +133,7 @@ dbus
 mesa
 networkmanager
 noto-fonts
+openbox
 python
 ttf-dejavu
 xorg-server

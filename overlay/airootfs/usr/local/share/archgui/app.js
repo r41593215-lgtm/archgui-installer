@@ -38,6 +38,12 @@ const FILESYSTEMS = {
   xfs: { name: 'XFS', desc: 'Для больших файлов', mono: 'x' },
 };
 
+const BROWSERS = {
+  none: { name: 'Без браузера', desc: 'Можно установить позже', mono: '—' },
+  chromium: { name: 'Chromium', desc: 'Быстрый браузер на движке Chrome', mono: 'C' },
+  firefox: { name: 'Firefox', desc: 'Независимый браузер Mozilla', mono: 'F' },
+};
+
 const LOCALES = [
   ['ru_RU.UTF-8', 'Русский (ru_RU.UTF-8)'],
   ['en_US.UTF-8', 'English (en_US.UTF-8)'],
@@ -106,6 +112,7 @@ const S = {
     steam: false,
     flatpak: false,
     sober: false,
+    browser: 'chromium',
     extra_packages: [],
   },
 };
@@ -350,6 +357,7 @@ function renderWelcome() {
         <span class="point"><span class="tick-mini">✓</span> Автоматическая или ручная разметка</span>
         <span class="point"><span class="tick-mini">✓</span> Шифрование LUKS2</span>
         <span class="point"><span class="tick-mini">✓</span> Steam, Flatpak и Roblox</span>
+        <span class="point"><span class="tick-mini">✓</span> Окно можно двигать и растягивать</span>
       </div>
     </div>
     <div class="stat-row">
@@ -483,7 +491,7 @@ function openWifi(ssid, security) {
     title: 'Подключение к Wi-Fi',
     body: `<p><b>${esc(ssid)}</b></p>
       <label class="field"><span>Пароль сети</span>
-        <input id="wifi-pass" type="password" placeholder="Введите пароль" autocomplete="off">
+        <input id="wifi-pass" type="password" placeholder="Введите пароль" autocomplete="new-password" spellcheck="false" data-1p-ignore data-lpignore="true">
       </label>`,
     actions: [
       { label: 'Отмена', kind: 'ghost', close: true },
@@ -786,6 +794,13 @@ function renderDesktop() {
 function renderExtras() {
   const c = S.cfg;
   const extra = (c.extra_packages || []).join(' ');
+  const browsers = Object.entries(BROWSERS).map(([key, b]) => `
+    <button type="button" class="opt ${c.browser === key ? 'sel' : ''}" data-browser="${key}">
+      <span class="opt-monogram">${b.mono}</span>
+      <strong>${b.name}</strong>
+      <span>${b.desc}</span>
+      <em>${key === 'none' ? 'без пакета' : key}</em>
+    </button>`).join('');
   return `
     <div class="toggle-list">
       <label class="toggle-card">
@@ -804,6 +819,9 @@ function renderExtras() {
         <span class="toggle-text"><strong>Roblox · Sober</strong><span>Неофициальный клиент Roblox через Flatpak. Скачивается при установке (~1 ГБ).</span></span>
       </label>
     </div>
+
+    <div class="section-head"><h3>Браузер</h3><span class="side">для интернета и документов</span></div>
+    <div class="opt-grid" id="browser-grid">${browsers}</div>
 
     <div class="section-head"><h3>Пакеты из репозиториев Arch</h3><span class="side">через пробел или запятую</span></div>
     <label class="field">
@@ -830,6 +848,7 @@ function summaryRows() {
     c.steam ? 'Steam' : '',
     c.flatpak ? 'Flatpak' : '',
     c.sober ? 'Sober (Roblox)' : '',
+    c.browser && c.browser !== 'none' ? BROWSERS[c.browser].name : '',
     ...(c.extra_packages || []),
   ].filter(Boolean).join(', ') || 'нет';
 
@@ -892,6 +911,7 @@ function buildPayload() {
     steam: c.steam,
     flatpak: c.flatpak,
     sober: c.sober,
+    browser: c.browser === 'none' ? '' : c.browser,
     extra_packages: c.extra_packages || [],
   };
 }
@@ -1183,6 +1203,12 @@ function afterDesktop() {
 }
 
 function afterExtras() {
+  $$('#browser-grid [data-browser]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      S.cfg.browser = btn.dataset.browser;
+      renderStage();
+    });
+  });
   const steam = $('#opt-steam');
   if (steam) steam.addEventListener('change', () => { S.cfg.steam = steam.checked; });
   const flatpak = $('#opt-flatpak');

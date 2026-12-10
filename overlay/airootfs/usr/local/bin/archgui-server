@@ -495,6 +495,7 @@ def validate(cfg: dict[str, Any]) -> dict[str, Any]:
         "steam": bool(cfg.get("steam")),
         "flatpak": bool(cfg.get("flatpak")),
         "sober": bool(cfg.get("sober")),
+        "browser": str(cfg.get("browser") or ""),
         "extra_packages": cfg.get("extra_packages") or [],
     }
 
@@ -621,6 +622,10 @@ grub-mkconfig -o /boot/grub/grub.cfg
             "flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo"
         )
         extras.append("flatpak install -y --system flathub org.vinegarhq.Sober || echo 'WARN: Sober не установился'")
+    if c.get("browser") in ("chromium", "firefox"):
+        extras.append(
+            f"pacman -S --noconfirm --needed {c['browser']} || echo 'WARN: браузер не установился'"
+        )
     if c["extra_packages"]:
         safe = " ".join(
             shlex.quote(p)

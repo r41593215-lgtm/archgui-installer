@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Запускается внутри Xorg и открывает установщик в полноэкранном Chromium.
+# Запускается внутри Xorg: оконный менеджер + установщик в окне Chromium.
+# Окно можно двигать мышью за заголовок (или Alt+ЛКМ) и растягивать за края
+# (или Alt+ПКМ), а также разворачивать на весь экран.
 set -u
 
 xsetroot -solid '#070b16' 2>/dev/null || true
@@ -11,17 +13,23 @@ for _ in $(seq 1 150); do
   sleep 0.2
 done
 
+# openbox даёт рамку окна и возможность перемещения/изменения размера.
+openbox --sm-disable >/tmp/archgui-openbox.log 2>&1 &
+
 exec chromium \
-  --kiosk \
+  --app=http://127.0.0.1:8099/ \
+  --class=ArchGuiInstaller \
+  --window-size=1160,760 \
+  --window-position=60,30 \
   --no-sandbox \
   --disable-gpu \
   --disable-dev-shm-usage \
   --disable-translate \
-  --disable-features=Translate,MediaRouter \
+  --disable-features=Translate,MediaRouter,PasswordManagerOnboarding,AutofillServerCommunication,PasswordLeakDetection \
+  --disable-save-password-bubble \
   --no-first-run \
   --no-default-browser-check \
-  --user-data-dir=/tmp/archgui-chromium \
   --password-store=basic \
   --noerrdialogs \
   --disable-infobars \
-  --app=http://127.0.0.1:8099/
+  --user-data-dir=/tmp/archgui-chromium
