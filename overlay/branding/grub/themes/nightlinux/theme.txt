@@ -1,0 +1,53 @@
+﻿# Night Linux GRUB theme
+desktop-image: "background.png"
+desktop-color: "#070a18"
+title-text: ""
+terminal-font: "Unifont Regular 16"
+terminal-left: "0"
+terminal-top: "0"
+terminal-width: "100%"
+terminal-height: "100%"
+terminal-border: "0"
+
++ boot_menu {
+    left = 10%
+    width = 45%
+    top = 30%
+    height = 45%
+    item_font = "Unifont Regular 16"
+    item_color = "#d6e2ff"
+    selected_item_font = "Unifont Regular 16"
+    selected_item_color = "#ffffff"
+    selected_item_pixmap_style = "select_*.png"
+    item_height = 28
+    item_padding = 8
+    item_spacing = 6
+    icon_width = 0
+    icon_height = 0
+    scrollbar = false
+}
+
++ label {
+    left = 10%
+    top = 78%
+    width = 80%
+    height = 30
+    text = "Night Linux  -  calm . minimal . yours"
+    font = "Unifont Regular 16"
+    color = "#9fb4d8"
+    align = "left"
+}
+
++ progress_bar {
+    id = "__timeout__"
+    left = 10%
+    top = 82%
+    width = 40%
+    height = 18
+    show_text = true
+    text = "Booting in %d s"
+    font = "Unifont Regular 16"
+    text_color = "#cfe0ff"
+    bar_style = "progress_bar_*.png"
+    highlight_style = "progress_highlight_*.png"
+}
